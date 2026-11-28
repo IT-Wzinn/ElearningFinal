@@ -93,15 +93,9 @@ public class ReportJobService {
         try {
             String schema = new ClassPathResource("database/schemadb.md")
                     .getContentAsString(StandardCharsets.UTF_8);
-            String sql = sqlPolicy.validate(ollama.complete(
-                    "You translate natural-language reporting requests into one read-only SQL Server SELECT. "
-                            + "Use only the documented dbo tables. Return SQL only, without markdown fences.",
-                    schema + "\n\nUser reporting request:\n" + job.prompt(),
-                    0.0));
-            jobRepository.saveGeneratedSql(id, sql);
+            SqlExecutionResult execution = generateAndExecuteSql(id, schema, job.prompt());
 
-            List<Map<String, Object>> rows = queryExecutor.execute(sql);
-            String rowsJson = objectMapper.writeValueAsString(rows);
+            String rowsJson = objectMapper.writeValueAsString(execution.rows());
             String template = templateService.load(job.templateId());
             String report = ollama.complete(
                     "Write a concise, accurate report in Markdown using the supplied template. "
@@ -109,7 +103,7 @@ public class ReportJobService {
                             + "Use only facts present in the rows; state when there are no rows.",
                     "Template:\n" + template
                             + "\n\nUser request:\n" + job.prompt()
-                            + "\n\nExecuted read-only SQL:\n" + sql
+                            + "\n\nExecuted read-only SQL:\n" + execution.sql()
                             + "\n\nQuery rows as JSON:\n" + rowsJson,
                     0.2);
             jobRepository.complete(id, rowsJson, report);
@@ -117,5 +111,34 @@ public class ReportJobService {
             logger.error("Report job {} failed", id, exception);
             jobRepository.markFailed(id, FAILED_MESSAGE);
         }
+    }
+
+    private SqlExecutionResult generateAndExecuteSql(String id, String schema, String prompt) {
+        String systemPrompt = "You translate natural-language reporting requests into one read-only SQL Server SELECT. "
+                + "Use only the documented dbo tables and exact column names on each table. "
+                + "Return SQL only, without markdown fences.";
+        String userPrompt = schema + "\n\nUser reporting request:\n" + prompt;
+        RuntimeException lastError = null;
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            String sql = null;
+            try {
+                sql = sqlPolicy.validate(ollama.complete(systemPrompt, userPrompt, 0.0));
+                jobRepository.saveGeneratedSql(id, sql);
+                List<Map<String, Object>> rows = queryExecutor.execute(sql);
+                return new SqlExecutionResult(sql, rows);
+            } catch (RuntimeException exception) {
+                lastError = exception;
+                logger.warn("Report job {} SQL attempt {} failed: {}", id, attempt, exception.getMessage());
+                userPrompt = schema
+                        + "\n\nUser reporting request:\n" + prompt
+                        + "\n\nPrevious SQL:\n" + (sql == null ? "(invalid or empty)" : sql)
+                        + "\n\nSQL Server / policy error:\n" + exception.getMessage()
+                        + "\n\nFix the SQL query using the exact columns from the schema above and return only one valid SQL Server SELECT statement.";
+            }
+        }
+        throw lastError;
+    }
+
+    private record SqlExecutionResult(String sql, List<Map<String, Object>> rows) {
     }
 }
