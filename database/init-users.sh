@@ -14,6 +14,17 @@ until "$sqlcmd" -S sqlserver -U sa -P "$MSSQL_SA_PASSWORD" -C -b -Q "SELECT 1" >
 done
 
 "$sqlcmd" -S sqlserver -U sa -P "$MSSQL_SA_PASSWORD" -C -b -i /database/bootstrap.sql
+
+attempt=0
+until "$sqlcmd" -S sqlserver -U sa -P "$MSSQL_SA_PASSWORD" -C -b -d SpringLab -Q "SELECT 1" >/dev/null 2>&1; do
+    attempt=$((attempt + 1))
+    if [ "$attempt" -ge 60 ]; then
+        echo "SpringLab database did not become ready within five minutes" >&2
+        exit 1
+    fi
+    sleep 2
+done
+
 "$sqlcmd" -S sqlserver -U sa -P "$MSSQL_SA_PASSWORD" -C -b -d SpringLab -i /sql/schema.sql
 "$sqlcmd" -S sqlserver -U sa -P "$MSSQL_SA_PASSWORD" -C -b -d SpringLab -i /sql/sample-data.sql
 
